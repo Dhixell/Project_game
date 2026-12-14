@@ -19,7 +19,8 @@ const RUN_FRAMES := ["res://assets/sprites/run_1.png", "res://assets/sprites/run
 const SPRITES := {
 	"jump": "res://assets/sprites/jump.png",
 	"slide": "res://assets/sprites/slide.png",
-	"vault": "res://assets/sprites/vault.png",
+	"vault_1": "res://assets/sprites/vault_1.png",
+	"vault_2": "res://assets/sprites/vault_2.png",
 	"stun": "res://assets/sprites/stun.png",
 	"drone": "res://assets/sprites/drone.png",
 	"coin": "res://assets/sprites/coin.png",
@@ -667,7 +668,18 @@ func _draw_player() -> void:
 	if slide_timer > 0.0:
 		tex = textures[SPRITES.slide]
 	elif vault_timer > 0.0:
-		tex = textures[SPRITES.vault]
+		var is_first_vault_phase := player_vy < 0.0 and vault_timer > VAULT_DURATION * 0.45
+		draw_set_transform(Vector2(PLAYER_X, player_y), player_tilt, player_scale)
+		if is_first_vault_phase:
+			draw_texture_rect(textures[SPRITES.vault_1], Rect2(-40.0, -85.0, 82.0, 86.0), false)
+		else:
+			draw_texture_rect_region(
+				textures[SPRITES.vault_2],
+				Rect2(-39.0, -83.0, 80.0, 71.0),
+				Rect2(357.0, 0.0, 754.0, 671.0)
+			)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		return
 	elif not on_ground:
 		tex = textures[SPRITES.jump]
 	else:
