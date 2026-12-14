@@ -20,6 +20,7 @@ const SPRITES := {
 	"jump": "res://assets/sprites/jump.png",
 	"slide": "res://assets/sprites/slide.png",
 	"vault": "res://assets/sprites/vault.png",
+	"stun": "res://assets/sprites/stun.png",
 	"drone": "res://assets/sprites/drone.png",
 	"coin": "res://assets/sprites/coin.png",
 	"vent": "res://assets/sprites/vent.png",
@@ -36,6 +37,11 @@ var player_vy := 0.0
 var on_ground := true
 var slide_timer := 0.0
 var vault_timer := 0.0
+var stun_anim_timer := 0.0
+var stunned_on_end := false
+var fell_in_gap := false
+var game_over_title := "CAUGHT!"
+var game_over_subtitle := "Security Drone menangkapmu"
 var coyote_timer := 0.0
 var jump_buffer_timer := 0.0
 var slide_buffer_timer := 0.0
@@ -50,6 +56,8 @@ var coin_score := 0
 var last_coin_milestone := 0
 var best_score := 0
 var drone_gap := 185.0
+var drone_y := FLOOR_Y - 86.0
+var drone_tilt := 0.0
 var bg_scroll := 0.0
 var spawn_timer := 1.0
 var coin_spawn_timer := 1.4
@@ -61,12 +69,19 @@ var rng := RandomNumberGenerator.new()
 var hit_flash := 0.0
 var shake_timer := 0.0
 var shake_strength := 0.0
+const SFX_CONFIG := {
+	"game_over": {"path": "res://assets/audio/sound-fx-game-over-.mp3", "volume_db": 0.0},
+	"jump": {"path": "res://assets/audio/sound-fx-jump.mp3", "volume_db": -2.0},
+	"slide": {"path": "res://assets/audio/sound-fx-slide.mp3", "volume_db": -2.0},
+}
 var music_player: AudioStreamPlayer
+var sfx_players: Dictionary = {}
 var music_muted := false
 
 func _ready() -> void:
 	rng.randomize()
 	_setup_music()
+	_setup_sfx()
 	for path in SPRITES.values():
 		textures[path] = load(path)
 	for path in RUN_FRAMES:
@@ -109,9 +124,40 @@ func _ensure_playtime_music() -> void:
 			music_player.stop()
 		return
 	var target_db := -6.0 if game_state == "playing" else -12.0
+	var game_over_player: AudioStreamPlayer = sfx_players.get("game_over")
+	if game_over_player != null and game_over_player.playing:
+		target_db = -24.0
 	music_player.volume_db = lerpf(music_player.volume_db, target_db, 0.12)
 	if not music_player.playing:
 		music_player.play()
+
+func _setup_sfx() -> void:
+	for key in SFX_CONFIG.keys():
+		var cfg: Dictionary = SFX_CONFIG[key]
+		var player := AudioStreamPlayer.new()
+		player.name = "Sfx_" + key
+		var sfx_stream := load(cfg.path)
+		if sfx_stream is AudioStreamMP3:
+			var mp3 := sfx_stream as AudioStreamMP3
+			mp3.loop = false
+			player.stream = mp3
+		elif sfx_stream is AudioStream:
+			player.stream = sfx_stream
+		if player.stream != null:
+			player.volume_db = float(cfg.volume_db)
+			add_child(player)
+			sfx_players[key] = player
+
+func _play_sfx(key: String) -> void:
+	var player: AudioStreamPlayer = sfx_players.get(key)
+	if player != null and player.stream != null:
+		player.stop()
+		player.play()
+
+func _stop_sfx(key: String) -> void:
+	var player: AudioStreamPlayer = sfx_players.get(key)
+	if player != null and player.playing:
+		player.stop()
 
 func _process(delta: float) -> void:
 	anim_time += delta
@@ -121,10 +167,30 @@ func _process(delta: float) -> void:
 	_update_popups(delta)
 	if shake_timer > 0.0:
 		shake_timer = maxf(0.0, shake_timer - delta)
+	if hit_flash > 0.0:
+		hit_flash = maxf(0.0, hit_flash - delta)
 	if game_state == "playing":
 		_update_game(delta)
-	elif hit_flash > 0.0:
-		hit_flash = maxf(0.0, hit_flash - delta)
+	elif game_state == "game_over" and stunned_on_end:
+		if stun_anim_timer > 0.0:
+			stun_anim_timer = maxf(0.0, stun_anim_timer - delta)
+		player_scale = player_scale.lerp(Vector2.ONE, minf(1.0, delta * 12.0))
+		player_tilt = lerpf(player_tilt, 0.0, minf(1.0, delta * 10.0))
+		if player_y < FLOOR_Y and _has_roof_at(PLAYER_X):
+			player_vy += GRAVITY * delta
+			player_y += player_vy * delta
+			if player_y >= FLOOR_Y:
+				player_y = FLOOR_Y
+				player_vy = 0.0
+				player_scale = Vector2(1.20, 0.80)
+		var target_drone_y := clampf(player_y - 48.0, 70.0, H - 44.0)
+		drone_y = lerpf(drone_y, target_drone_y, minf(1.0, delta * 6.0))
+		drone_tilt = lerpf(drone_tilt, 0.0, minf(1.0, delta * 8.0))
+	elif game_state == "game_over" and fell_in_gap:
+		if player_y < H + 90.0:
+			player_vy += GRAVITY * FALL_GRAVITY_MULT * delta
+			player_y = minf(H + 90.0, player_y + player_vy * delta)
+			player_tilt = lerpf(player_tilt, 0.28, minf(1.0, delta * 8.0))
 	queue_redraw()
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -173,6 +239,11 @@ func _start_game() -> void:
 	on_ground = true
 	slide_timer = 0.0
 	vault_timer = 0.0
+	stun_anim_timer = 0.0
+	stunned_on_end = false
+	fell_in_gap = false
+	game_over_title = "CAUGHT!"
+	game_over_subtitle = "Security Drone menangkapmu"
 	coyote_timer = 0.0
 	jump_buffer_timer = 0.0
 	slide_buffer_timer = 0.0
@@ -184,6 +255,8 @@ func _start_game() -> void:
 	coin_score = 0
 	last_coin_milestone = 0
 	drone_gap = 185.0
+	drone_y = FLOOR_Y - 86.0
+	drone_tilt = 0.0
 	world_speed = _base_speed()
 	spawn_timer = 0.9
 	coin_spawn_timer = 1.0
@@ -193,6 +266,7 @@ func _start_game() -> void:
 	popups.clear()
 	hit_flash = 0.0
 	shake_timer = 0.0
+	_stop_sfx("game_over")
 	_ensure_playtime_music()
 
 func _base_speed() -> float:
@@ -211,11 +285,14 @@ func _request_slide() -> void:
 		player_scale = Vector2(0.84, 1.18)
 
 func _start_slide() -> void:
+	var was_sliding := slide_timer > 0.0
 	slide_timer = SLIDE_DURATION
 	vault_timer = 0.0
 	slide_buffer_timer = 0.0
 	player_scale = Vector2(1.22, 0.78)
 	_spawn_dust(Vector2(PLAYER_X - 10.0, FLOOR_Y - 4.0), 6, Color("c7d2f4"), -1.0)
+	if not was_sliding:
+		_play_sfx("slide")
 
 func _jump_or_vault() -> void:
 	var near_crate := false
@@ -243,6 +320,7 @@ func _jump_or_vault() -> void:
 		player_scale = Vector2(0.82, 1.22)
 		player_tilt = -0.08
 		_spawn_dust(Vector2(PLAYER_X, FLOOR_Y - 2.0), 7, Color("d8e5ff"), -0.5)
+	_play_sfx("jump")
 
 func _update_game(delta: float) -> void:
 	var speed_factor := 1.0 + minf(float(distance_score) / 5000.0, 0.45)
@@ -281,10 +359,11 @@ func _update_game(delta: float) -> void:
 	else:
 		if coyote_timer > 0.0:
 			coyote_timer = maxf(0.0, coyote_timer - delta)
+		var prev_y := player_y
 		var grav := GRAVITY * (FALL_GRAVITY_MULT if player_vy > 0.0 else 1.0)
 		player_vy += grav * delta
 		player_y += player_vy * delta
-		if player_vy > 0.0 and _has_roof_at(PLAYER_X):
+		if player_vy > 0.0 and prev_y <= FLOOR_Y + 2.0 and _has_roof_at(PLAYER_X):
 			if player_y >= FLOOR_Y:
 				player_y = FLOOR_Y
 				var impact := player_vy
@@ -296,8 +375,9 @@ func _update_game(delta: float) -> void:
 					_spawn_dust(Vector2(PLAYER_X, FLOOR_Y - 2.0), 6, Color("c7d2f4"), 0.0)
 				if slide_buffer_timer > 0.0:
 					_start_slide()
-		elif player_y > H + 80.0:
-			_end_game()
+		elif player_y > FLOOR_Y + 18.0:
+			fell_in_gap = true
+			_end_game(false, "FELL!", "Kamu jatuh ke celah atap")
 			return
 
 	if jump_buffer_timer > 0.0 and (on_ground or coyote_timer > 0.0):
@@ -326,7 +406,7 @@ func _update_game(delta: float) -> void:
 			if o.type == "crate" and vault_timer > 0.0:
 				overlaps = false
 			if overlaps:
-				_end_game()
+				_end_game(true, "CRASHED!", "Kamu menabrak rintangan")
 				return
 
 	for i in range(coins.size() - 1, -1, -1):
@@ -350,6 +430,15 @@ func _update_game(delta: float) -> void:
 		_spawn_popup("DRONE PUSHED!", Vector2(PLAYER_X - 40.0, player_y - 110.0), Color("7ee8fa"))
 	if drone_gap <= 94.0:
 		_end_game()
+		return
+
+	var target_drone_y := player_y - (48.0 if slide_timer > 0.0 else 86.0)
+	target_drone_y = clampf(target_drone_y, 70.0, H - 44.0)
+	var prev_drone_y := drone_y
+	drone_y = lerpf(drone_y, target_drone_y, minf(1.0, delta * 7.5))
+	var drone_vy := (drone_y - prev_drone_y) / maxf(delta, 0.0001)
+	var target_drone_tilt := clampf(drone_vy / 1600.0, -0.22, 0.22)
+	drone_tilt = lerpf(drone_tilt, target_drone_tilt, minf(1.0, delta * 10.0))
 
 func _spawn_obstacle() -> void:
 	# Ensure enough horizontal breathing room from the previous obstacle.
@@ -388,13 +477,29 @@ func _obstacle_rect(o: Dictionary) -> Rect2:
 		"crate": return Rect2(o.x + 7.0, FLOOR_Y - 44.0, 42.0, 42.0)
 		_: return Rect2(o.x + 6.0, FLOOR_Y - 39.0, 44.0, 37.0)
 
-func _end_game() -> void:
+func _end_game(stunned := false, title := "CAUGHT!", subtitle := "Security Drone menangkapmu") -> void:
+	if game_state == "game_over":
+		return
+	stunned_on_end = stunned
+	stun_anim_timer = 0.55 if stunned else 0.0
+	game_over_title = title
+	game_over_subtitle = subtitle
 	game_state = "game_over"
+	if stunned:
+		slide_timer = 0.0
+		vault_timer = 0.0
+		player_scale = Vector2(1.28, 0.72)
+		player_tilt = -0.10
+		player_vy = maxf(player_vy, 120.0)
+		_spawn_dust(Vector2(PLAYER_X, player_y - 12.0), 10, Color("ffd45c"), -0.7)
 	hit_flash = 0.22
 	shake_timer = 0.22
 	shake_strength = 7.0
 	best_score = maxi(best_score, distance_score + coin_score * 10)
 	_save_best_score()
+	_stop_sfx("jump")
+	_stop_sfx("slide")
+	_play_sfx("game_over")
 
 func _spawn_dust(pos: Vector2, count: int, color: Color, dir_x: float) -> void:
 	for _i in range(count):
@@ -473,7 +578,7 @@ func _draw() -> void:
 		_draw_coins()
 		_draw_obstacles()
 		_draw_particles()
-		_draw_drone()
+		_draw_drone(shake_offset)
 		_draw_player()
 		_draw_popups()
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
@@ -481,7 +586,7 @@ func _draw() -> void:
 		if game_state == "paused":
 			_draw_overlay("PAUSED", "Tekan ESC untuk melanjutkan")
 		elif game_state == "game_over":
-			_draw_overlay("CAUGHT!", "Security Drone menangkapmu")
+			_draw_overlay(game_over_title, game_over_subtitle)
 	else:
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		_draw_menu()
@@ -537,15 +642,27 @@ func _draw_coins() -> void:
 	for c in coins:
 		draw_texture_rect(tex, Rect2(c.x - 15, c.y - 15, 30, 30), false)
 
-func _draw_drone() -> void:
+func _draw_drone(shake_offset := Vector2.ZERO) -> void:
 	var tex: Texture2D = textures[SPRITES.drone]
 	var x := PLAYER_X - drone_gap
-	draw_line(Vector2(x + 12, FLOOR_Y - 72), Vector2(PLAYER_X - 18, FLOOR_Y - 80), Color(1.0, 0.18, 0.28, 0.12), 2.0)
-	draw_texture_rect(tex, Rect2(x - 33, FLOOR_Y - 112, 68, 52), false)
+	var hover := sin(anim_time * 6.0) * 2.5 if game_state == "playing" else 0.0
+	var draw_y := drone_y + hover
+	var target_y := player_y - (32.0 if (slide_timer > 0.0 or (game_state == "game_over" and stunned_on_end)) else 68.0)
+	draw_line(Vector2(x + 12.0, draw_y + 10.0), Vector2(PLAYER_X - 16.0, target_y), Color(1.0, 0.18, 0.28, 0.16), 2.0)
 	if drone_gap < 125.0:
-		draw_circle(Vector2(x, FLOOR_Y - 85), 40, Color(1, 0.08, 0.18, 0.08))
+		draw_circle(Vector2(x, draw_y), 40.0, Color(1, 0.08, 0.18, 0.08))
+	draw_set_transform(shake_offset + Vector2(x, draw_y), drone_tilt, Vector2.ONE)
+	draw_texture_rect(tex, Rect2(-34.0, -26.0, 68.0, 52.0), false)
+	draw_set_transform(shake_offset, 0.0, Vector2.ONE)
 
 func _draw_player() -> void:
+	if game_state == "game_over" and stunned_on_end:
+		var stun_tex: Texture2D = textures[SPRITES.stun]
+		var stun_jitter := sin(anim_time * 38.0) * 3.0 * (stun_anim_timer / 0.55) if stun_anim_timer > 0.0 else 0.0
+		draw_set_transform(Vector2(PLAYER_X + stun_jitter, player_y), player_tilt, player_scale)
+		draw_texture_rect(stun_tex, Rect2(-55.0, -56.0, 110.0, 62.0), false)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		return
 	var tex: Texture2D
 	if slide_timer > 0.0:
 		tex = textures[SPRITES.slide]
@@ -590,16 +707,19 @@ func _draw_menu() -> void:
 	_text("Change difficulty: 1 EASY   2 MEDIUM   3 HARD", Vector2(480, 520), 11, Color("8f9bc5"), false, true)
 
 func _draw_overlay(title: String, subtitle: String) -> void:
-	draw_rect(Rect2(0, 0, W, H), Color(0.02, 0.03, 0.09, 0.78))
-	_panel(Rect2(250, 155, 460, 230))
-	_text(title, Vector2(480, 220), 42, Color("ff5578"), true, true)
-	_text(subtitle, Vector2(480, 255), 16, Color("ffffff"), false, true)
+	var dim_alpha := 0.52 if (game_state == "game_over" and stunned_on_end) else 0.78
+	var panel_y := 125.0 if game_state == "game_over" else 155.0
+	var y_shift := panel_y - 155.0
+	draw_rect(Rect2(0, 0, W, H), Color(0.02, 0.03, 0.09, dim_alpha))
+	_panel(Rect2(250, panel_y, 460, 224))
+	_text(title, Vector2(480, 220 + y_shift), 42, Color("ff5578"), true, true)
+	_text(subtitle, Vector2(480, 255 + y_shift), 16, Color("ffffff"), false, true)
 	if game_state == "game_over":
-		_text("SCORE  %d     COINS  %d" % [distance_score + coin_score * 10, coin_score], Vector2(480, 298), 18, Color("ffd45c"), true, true)
-		_text("BEST  %d" % best_score, Vector2(480, 326), 15, Color("cbd5f5"), false, true)
-		_text("ENTER / CLICK: RESTART     ESC: MENU", Vector2(480, 360), 13, Color("ffffff"), true, true)
+		_text("SCORE  %d     COINS  %d" % [distance_score + coin_score * 10, coin_score], Vector2(480, 298 + y_shift), 18, Color("ffd45c"), true, true)
+		_text("BEST  %d" % best_score, Vector2(480, 326 + y_shift), 15, Color("cbd5f5"), false, true)
+		_text("ENTER / CLICK: RESTART     ESC: MENU", Vector2(480, 360 + y_shift), 13, Color("ffffff"), true, true)
 	else:
-		_text("ESC: RESUME", Vector2(480, 335), 15, Color("ffd45c"), true, true)
+		_text("ESC: RESUME", Vector2(480, 335 + y_shift), 15, Color("ffd45c"), true, true)
 
 func _panel(rect: Rect2) -> void:
 	draw_rect(rect, Color(0.045, 0.06, 0.15, 0.94), true, 16)
@@ -643,6 +763,7 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 	elif game_state == "game_over":
 		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+			_stop_sfx("game_over")
 			game_state = "menu"
 			get_viewport().set_input_as_handled()
 		elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
