@@ -56,6 +56,7 @@ var distance_score := 0
 var coin_score := 0
 var last_coin_milestone := 0
 var best_score := 0
+var new_best_shown := false
 var drone_gap := 185.0
 var drone_y := FLOOR_Y - 86.0
 var drone_tilt := 0.0
@@ -198,7 +199,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and not event.echo:
 		if event.pressed and event.keycode == KEY_M:
 			music_muted = not music_muted
+			_save_config()
 			_ensure_playtime_music()
+			return
+		if event.pressed and event.keycode == KEY_Q and game_state == "paused":
+			game_state = "menu"
 			return
 		match event.keycode:
 			KEY_ENTER, KEY_SPACE:
@@ -255,6 +260,7 @@ func _start_game() -> void:
 	distance_score = 0
 	coin_score = 0
 	last_coin_milestone = 0
+	new_best_shown = false
 	drone_gap = 185.0
 	drone_y = FLOOR_Y - 86.0
 	drone_tilt = 0.0
@@ -295,10 +301,13 @@ func _start_slide() -> void:
 	if not was_sliding:
 		_play_sfx("slide")
 
+func _is_near_crate(o: Dictionary) -> bool:
+	return o.type == "crate" and o.x > PLAYER_X - 30.0 and o.x < PLAYER_X + 125.0
+
 func _jump_or_vault() -> void:
 	var near_crate := false
 	for obstacle in obstacles:
-		if obstacle.type == "crate" and obstacle.x > PLAYER_X - 30.0 and obstacle.x < PLAYER_X + 125.0:
+		if _is_near_crate(obstacle):
 			near_crate = true
 			break
 
@@ -421,6 +430,11 @@ func _update_game(delta: float) -> void:
 			_spawn_dust(Vector2(coins[i].x, coins[i].y), 6, Color("ffd45c"), 0.0)
 			_spawn_popup("+10", Vector2(coins[i].x, coins[i].y - 12.0), Color("ffd45c"))
 			coins.remove_at(i)
+
+	var current_score := distance_score + coin_score * 10
+	if not new_best_shown and best_score > 0 and current_score > best_score:
+		new_best_shown = true
+		_spawn_popup("NEW BEST!", Vector2(PLAYER_X, player_y - 126.0), Color("ffd45c"))
 
 	# Drone pressure rises gradually; collecting coins slightly rewards the player.
 	drone_gap = maxf(92.0, drone_gap - delta * (2.8 if difficulty == "Hard" else 1.6))
@@ -561,10 +575,15 @@ func _load_best_score() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load("user://rooftop_escape.cfg") == OK:
 		best_score = int(cfg.get_value("score", "best", 0))
+		music_muted = bool(cfg.get_value("audio", "music_muted", false))
 
 func _save_best_score() -> void:
+	_save_config()
+
+func _save_config() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("score", "best", best_score)
+	cfg.set_value("audio", "music_muted", music_muted)
 	cfg.save("user://rooftop_escape.cfg")
 
 func _draw() -> void:
@@ -637,11 +656,15 @@ func _draw_obstacles() -> void:
 			var tex: Texture2D = textures[path]
 			var target := Rect2(o.x, FLOOR_Y - (72.0 if o.type == "barrier" else 62.0), 68.0, 68.0)
 			draw_texture_rect(tex, target, false)
+			if game_state == "playing" and _is_near_crate(o):
+				draw_rect(Rect2(o.x - 2.0, FLOOR_Y - 64.0, 72.0, 64.0), Color("7ee8fa", 0.85), false, 2.0)
+				_text("VAULT! [SPACE]", Vector2(o.x + 34.0, FLOOR_Y - 72.0), 11, Color("7ee8fa"), true, true)
 
 func _draw_coins() -> void:
 	var tex: Texture2D = textures[SPRITES.coin]
 	for c in coins:
-		draw_texture_rect(tex, Rect2(c.x - 15, c.y - 15, 30, 30), false)
+		var bob := sin(anim_time * 5.0 + float(c.x) * 0.04) * 3.5
+		draw_texture_rect(tex, Rect2(c.x - 15.0, c.y - 15.0 + bob, 30.0, 30.0), false)
 
 func _draw_drone(shake_offset := Vector2.ZERO) -> void:
 	var tex: Texture2D = textures[SPRITES.drone]
@@ -695,8 +718,9 @@ func _draw_hud() -> void:
 	_text("SCORE  %06d" % (distance_score + coin_score * 10), Vector2(34, 39), 19, Color("ffffff"), true)
 	_text("COINS  %02d" % coin_score, Vector2(34, 59), 13, Color("ffd45c"), true)
 	_text("DRONE", Vector2(730, 27), 12, Color("ff657a"), true)
-	draw_rect(Rect2(730, 37, 190, 12), Color("353953"), true, 5)
-	draw_rect(Rect2(730, 37, (190.0 - drone_gap) / 100.0 * 190.0, 12), Color("ff4d69"), true, 5)
+	draw_rect(Rect2(730, 37, 190, 12), Color("353953"), true)
+	var drone_danger := clampf((190.0 - drone_gap) / 100.0, 0.0, 1.0)
+	draw_rect(Rect2(730, 37, drone_danger * 190.0, 12), Color("ff4d69"), true)
 	var music_label := "MUSIC: OFF (M)" if music_muted else "MUSIC: ON (M)"
 	_text(difficulty.to_upper() + "   |   " + music_label, Vector2(730, 73), 12, Color("d4dcff"), true)
 	_text("SPACE: JUMP / VAULT     S / DOWN: SLIDE / FAST-FALL     ESC: PAUSE", Vector2(215, 520), 12, Color("c6cce8"), false)
@@ -731,7 +755,7 @@ func _draw_overlay(title: String, subtitle: String) -> void:
 		_text("BEST  %d" % best_score, Vector2(480, 326 + y_shift), 15, Color("cbd5f5"), false, true)
 		_text("ENTER / CLICK: RESTART     ESC: MENU", Vector2(480, 360 + y_shift), 13, Color("ffffff"), true, true)
 	else:
-		_text("ESC: RESUME", Vector2(480, 335 + y_shift), 15, Color("ffd45c"), true, true)
+		_text("ESC: RESUME     Q: MENU", Vector2(480, 335 + y_shift), 15, Color("ffd45c"), true, true)
 
 func _panel(rect: Rect2) -> void:
 	draw_rect(rect, Color(0.045, 0.06, 0.15, 0.94), true, 16)

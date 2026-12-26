@@ -18,9 +18,11 @@ Game 2D Endless Runner + Parkour, Pixel Art, Side Scrolling. Prototipe ini beris
 4. Buka project lalu tekan **F6** atau **F5** untuk menjalankan.
 
 ## Kontrol
-- Space: Jump; jika peti/kotak berada dekat pemain, Space melakukan Manual Vault
-- S / panah bawah: Slide untuk melewati barrier
+- Space: Jump; jika peti/kotak berada dekat pemain (muncul indikator `VAULT! [SPACE]`), Space melakukan Manual Vault
+- S / panah bawah: Slide untuk melewati barrier (atau fast-fall saat di udara)
+- M: Mute / Unmute musik (pengaturan tersimpan otomatis)
 - Esc: Pause / Resume; dari Game Over kembali ke menu
+- Q: Kembali ke menu saat game di-pause
 - Enter / klik: Mulai atau restart
 - 1 / 2 / 3 di menu: Easy / Medium / Hard
 
